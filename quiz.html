@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Quiz Domaines — Grille 5×10</title>
+
+  <!--
+    JEU-QUIZ (1 fichier) — VERSION "ABOVE THE FOLD"
+    - Affichage en grille 5 colonnes × 10 lignes (50 items)
+    - Indices FR, validation tolère : casse, "www.", nom sans extension
+      * Ambiguïté (ex. "yahoo") => demande l’extension
+    - Timer 5:00 (Start/Reset), score, messages discrets
+    - Révélation des réponses manquées à 0:00 (style distinct)
+    - A11y : aria-live, focus sur l’input
+  -->
+
+  <style>
+    :root{
+      --bg:#ffffff; --fg:#1f2937; --muted:#6b7280;
+      --primary:#2563eb; --focus:#3b82f6;
+      --danger:#dc2626; --success:#059669;
+      --border:#e5e7eb;
+      --found-bg:#ecfdf5; --missed-bg:#fff1f2; --missed-fg:#b91c1c;
+    }
+
+    /* Base compacte pour tenir "above the fold" sur laptop */
+    html, body{
+      margin:0; background:var(--bg); color:var(--fg);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, "Helvetica Neue", Arial, "Noto Sans";
+      line-height:1.3; font-size:14px;
+    }
+    .container{max-width: 1120px; margin:0 auto; padding:.5rem .75rem;}
+
+    header{margin-bottom:.4rem;}
+    header h1{margin:0; font-size:1rem;}
+    header p{margin:.1rem 0 0; font-size:.75rem; color:var(--muted);}
+
+    /* Barre de contrôle compacte */
+    .controls{
+      display:grid; grid-template-columns: 1fr auto auto auto; gap:.35rem; align-items:center;
+      margin:.5rem 0 .35rem;
+    }
+    #guess{
+      width:100%; padding:.4rem .5rem; font-size:.85rem;
+      border:1px solid var(--border); border-radius:.35rem; outline:none;
+    }
+    #guess:focus{border-color:var(--focus); box-shadow:0 0 0 .15rem rgba(59,130,246,.15);}
+    #guess[disabled]{background:#f3f4f6; color:#9ca3af; cursor:not-allowed;}
+
+    .btn{
+      padding:.35rem .55rem; font-size:.8rem; border-radius:.35rem; user-select:none;
+      border:1px solid var(--primary); background:var(--primary); color:#fff; font-weight:600; cursor:pointer;
+    }
+    .btn.secondary{background:#fff; color:var(--primary);}
+    .btn:disabled{opacity:.55; cursor:not-allowed;}
+
+    .timer{display:flex; align-items:center; gap:.35rem; font-weight:700; font-family:ui-monospace, Menlo, Consolas, monospace;}
+    .clock{font-size:.95rem;}
+
+    .statusbar{display:flex; flex-wrap:wrap; gap:.5rem .9rem; align-items:center; margin:.25rem 0 .5rem;}
+    .score{font-weight:700;}
+    .tag{border:1px solid var(--border); border-radius:.3rem; padding:.1rem .35rem; font-size:.75rem; color:var(--muted);}
+    .feedback{min-height:1em; font-size:.8rem; color:var(--muted);}
+    .feedback.error{color:var(--danger);}
+    .feedback.success{color:var(--success);}
+    .visually-hidden{position:absolute!important;height:1px;width:1px;overflow:hidden;clip:rect(1px,1px,1px,1px);white-space:nowrap;}
+
+    /* === Grille 5×10 ultra-compacte === */
+    .grid{
+      display:grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 6px; /* serré mais lisible */
+    }
+    .cell{
+      border:1px solid var(--border);
+      border-radius:.4rem;
+      padding:.35rem .4rem;
+      min-height: 44px; /* assure cible tactile minimale */
+      display:flex; flex-direction:column; justify-content:center;
+    }
+    .cell.found{ background: var(--found-bg); }
+    .cell.missed{ background: var(--missed-bg); color: var(--missed-fg); font-style: italic; }
+    .hint{
+      font-size:.75rem; color:var(--muted); line-height:1.15; margin-bottom:.1rem;
+      white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    }
+    .domain{
+      font-size:.85rem; line-height:1.15; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    }
+    .domain.empty{ color:#9ca3af; }
+
+    /* Mobile : on reste lisible (peut scroller un peu si écran très petit) */
+    @media (max-width: 900px){
+      .grid{ grid-template-columns: repeat(3, 1fr); }
+    }
+    @media (max-width: 560px){
+      .grid{ grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Quiz domaines — Grille 5×10</h1>
+      <p>Saisis un <strong>domaine</strong> (ex. <em>google.com</em>) ou juste le <strong>nom</strong> (ex. <em>google</em>). Casse et “www.” tolérées.</p>
+    </header>
+
+    <div class="controls" role="group" aria-label="Contrôles du jeu">
+      <input id="guess" type="text" inputmode="url" placeholder="google.com ou google" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="feedback" aria-label="Saisir un domaine ou un nom" autofocus />
+      <button id="startBtn" class="btn" type="button">Start</button>
+      <div class="timer" aria-live="polite">⏱ <span id="clock" class="clock">05:00</span></div>
+      <button id="resetBtn" class="btn secondary" type="button">Reset</button>
+    </div>
+
+    <div class="statusbar">
+      <span id="score" class="score" aria-live="polite">0 / 0</span>
+      <span id="progressTag" class="tag">Prêt</span>
+      <span id="feedback" class="feedback" role="status" aria-live="polite"></span>
+      <span id="ariaAnnouncer" class="visually-hidden" aria-live="polite"></span>
+    </div>
+
+    <!-- Grille 5×10 : 50 cellules -->
+    <div id="grid" class="grid" aria-describedby="gridHelp"></div>
+    <span id="gridHelp" class="visually-hidden">Grille de 50 indices. Chaque case contient Indice et Domaine (à compléter).</span>
+  </div>
+
+  <script>
+    /* ===================== CONFIGURATION ===================== */
+    const TIMER_DURATION_S = 5 * 60; // 5 minutes
+    const MESSAGES = {
+      ready: "Tapez un domaine ou un nom sans extension. Start pour lancer le chrono.",
+      ok: (d) => `Bravo ! “${d}” est correct.`,
+      duplicate: "Déjà trouvé.",
+      noMatch: "Aucune correspondance.",
+      ambiguous: (label, list) => `Ambigu : “${label}” peut être ${list.join(", ")}. Précisez l’extension (ex. ${list[0]}).`,
+      timeUp: "⏰ Temps écoulé. Réponses révélées.",
+      victory: "🎉 Parfait ! Vous avez tout trouvé !",
+      running: "C’est parti !",
+      reset: "Jeu réinitialisé.",
+    };
+
+    // ===================== DONNÉES (50 items, indices FR) =====================
+    const QUIZ_DATA = [
+  { hint: "1. Moteur de recherche", domain: "google.com" },
+  { hint: "2. Plateforme de vidéos", domain: "youtube.com" },
+  { hint: "3. Réseau social", domain: "facebook.com" },
+  { hint: "4. Stories & Reels", domain: "instagram.com" },
+  { hint: "5. Une IA", domain: "chatgpt.com" },
+  { hint: "6. Réseau social EM", domain: "x.com" },
+  { hint: "7. Réseau social / communautés", domain: "reddit.com" },
+  { hint: "8. Messagerie instantanée", domain: "whatsapp.com" },
+  { hint: "9. Moteur de recherche", domain: "bing.com" },
+  { hint: "10. Encyclopédie", domain: "wikipedia.org" },
+  { hint: "11. Actualités (Japon)", domain: "yahoo.co.jp" },
+  { hint: "12. Actualités", domain: "yahoo.com" },
+  { hint: "13. Moteur de recherche (Russie)", domain: "yandex.ru" },
+  { hint: "14. E-commerce", domain: "amazon.com" },
+  { hint: "15. Réseau social (vidéos courtes)", domain: "tiktok.com" },
+  { hint: "16. Moteur de recherche (Chine)", domain: "baidu.com" },
+  { hint: "17. Réseau social professionnel", domain: "linkedin.com" },
+  { hint: "18. Site pour adultes", domain: "pornhub.com" },
+  { hint: "19. Marketplace", domain: "temu.com" },
+  { hint: "20. Streaming films & séries", domain: "netflix.com" },
+  { hint: "21. Actualités (Corée)", domain: "naver.com" },
+  { hint: "22. E-mail Microsoft", domain: "live.com" },
+  { hint: "23. Actualités (Russie)", domain: "dzen.ru" },
+  { hint: "24. Réseau social Épingles", domain: "pinterest.com" },
+  { hint: "25. Réseau social (Chine)", domain: "bilibili.com" },
+  { hint: "26. Deuxième Site pour adultes", domain: "xvideos.com" },
+  { hint: "27. Suite Microsoft 365", domain: "office.com" },
+  { hint: "28. Troisième Site pour adultes", domain: "xhamster.com" },
+  { hint: "29. Streaming en direct (jeux)", domain: "twitch.tv" },
+  { hint: "30. Logiciels Microsoft", domain: "microsoft.com" },
+  { hint: "31. Météo", domain: "weather.com" },
+  { hint: "32. Réseau social (Russie)", domain: "vk.com" },
+  { hint: "33. Actualités (Japon)", domain: "news.yahoo.co.jp" },
+  { hint: "34. Hébergement de wikis", domain: "fandom.com" },
+  { hint: "35. E-mail (Russie)", domain: "mail.ru" },
+  { hint: "36. Électronique grand public", domain: "samsung.com" },
+  { hint: "37. Collaboration Microsoft", domain: "sharepoint.com" },
+  { hint: "38. Jeu vidéo / plateforme", domain: "roblox.com" },
+  { hint: "39. Actualités (Brésil)", domain: "globo.com" },
+  { hint: "40. Messagerie Instantanée Anonyme", domain: "t.me" },
+  { hint: "41. Quatrième Site pour adultes", domain: "xnxx.com" },
+  { hint: "42. Outil de design", domain: "canva.com" },
+  { hint: "43. Moteur de recherche (privacy)", domain: "duckduckgo.com" },
+  { hint: "44. Site pour adultes (live)", domain: "stripchat.com" },
+  { hint: "45. Voyage / Hôtels", domain: "booking.com" },
+  { hint: "46. E-commerce Enchères", domain: "ebay.com" },
+  { hint: "47. Actualités (États-Unis)", domain: "nytimes.com" },
+  { hint: "48. Intelligence artificielle", domain: "openai.com" },
+  { hint: "49. Marketplace (Chine)", domain: "aliexpress.com" },
+  { hint: "50. Mesure du chomage à Genève", domain: "digitalizers.ch" },
+];
+
+
+    /* ===================== ÉTAT & RÉFS DOM ===================== */
+    const els = {
+      grid: document.getElementById("grid"),
+      guess: document.getElementById("guess"),
+      startBtn: document.getElementById("startBtn"),
+      resetBtn: document.getElementById("resetBtn"),
+      clock: document.getElementById("clock"),
+      score: document.getElementById("score"),
+      feedback: document.getElementById("feedback"),
+      announcer: document.getElementById("ariaAnnouncer"),
+      progressTag: document.getElementById("progressTag"),
+    };
+
+    const keyToCell = new Map();     // key -> .cell
+    const keyToDomainEl = new Map(); // key -> .domain
+    const canonicalByKey = new Map();// key -> domaine canonique
+    const labelIndex = new Map();    // label -> [keys]
+
+    const state = {
+      total: QUIZ_DATA.length,
+      found: new Set(),
+      secondsLeft: TIMER_DURATION_S,
+      timerId: null,
+      running: false,
+      ended: false,
+      autoStarted: false,
+    };
+
+    /* ===================== OUTILS ===================== */
+    function normalizeDomain(input){
+      if (!input) return "";
+      let s = String(input).trim().toLowerCase();
+      s = s.replace(/^https?:\/\//, "");
+      s = s.replace(/^www\./, "");
+      const slashIdx = s.indexOf("/");
+      if (slashIdx !== -1) s = s.slice(0, slashIdx);
+      s = s.replace(/\.+$/, "");
+      return s;
+    }
+    function extractLabel(key){
+      const i = key.indexOf(".");
+      return i === -1 ? key : key.slice(0, i);
+    }
+    function formatClock(t){
+      const m = Math.floor(t/60), s = t%60;
+      return `${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}`;
+    }
+    function setMessage(text, tone="info"){
+      els.feedback.textContent = text || "";
+      els.feedback.classList.remove("error","success");
+      if (tone === "error") els.feedback.classList.add("error");
+      if (tone === "success") els.feedback.classList.add("success");
+      els.announcer.textContent = text || "";
+    }
+    function updateScore(){
+      els.score.textContent = `${state.found.size} / ${state.total}`;
+      els.progressTag.textContent = state.ended ? "Terminé" : (state.running ? "En cours" : "Prêt");
+    }
+    function updateUIState(){
+      els.clock.textContent = formatClock(state.secondsLeft);
+      els.startBtn.disabled = state.running || state.ended;
+      els.resetBtn.disabled = false;
+      els.guess.disabled = state.ended;
+    }
+
+    /* ===================== CONSTRUCTION GRILLE ===================== */
+    function buildGrid(){
+      els.grid.innerHTML = "";
+      keyToCell.clear(); keyToDomainEl.clear(); canonicalByKey.clear(); labelIndex.clear();
+
+      // On garde l’ordre d’origine, 50 items. La grille les répartit 5×10.
+      QUIZ_DATA.forEach(({ hint, domain }) => {
+        const key = normalizeDomain(domain);
+        const label = extractLabel(key);
+
+        // index label
+        if (!labelIndex.has(label)) labelIndex.set(label, []);
+        labelIndex.get(label).push(key);
+
+        canonicalByKey.set(key, domain);
+
+        const cell = document.createElement("div");
+        cell.className = "cell";
+        cell.setAttribute("data-domain", key);
+        cell.setAttribute("tabindex", "0"); // pour focus clavier si besoin
+
+        const hintEl = document.createElement("div");
+        hintEl.className = "hint";
+        hintEl.title = hint; // tooltip
+        hintEl.textContent = hint;
+
+        const domainEl = document.createElement("div");
+        domainEl.className = "domain empty";
+        domainEl.textContent = ""; // vide au départ
+
+        cell.append(hintEl, domainEl);
+        els.grid.appendChild(cell);
+
+        keyToCell.set(key, cell);
+        keyToDomainEl.set(key, domainEl);
+      });
+
+      state.total = QUIZ_DATA.length;
+      updateScore();
+    }
+
+    /* ===================== TIMER ===================== */
+    function startTimer(auto=false){
+      if (state.running || state.ended) return;
+      state.running = true;
+      if (auto) state.autoStarted = true;
+      setMessage(MESSAGES.running);
+      updateUIState();
+      state.timerId = setInterval(() => {
+        state.secondsLeft = Math.max(0, state.secondsLeft - 1);
+        els.clock.textContent = formatClock(state.secondsLeft);
+        if (state.secondsLeft <= 0) timeUp();
+      }, 1000);
+    }
+    function stopTimer(){
+      if (state.timerId){ clearInterval(state.timerId); state.timerId = null; }
+      state.running = false;
+      updateUIState();
+    }
+    function timeUp(){
+      stopTimer();
+      state.ended = true;
+      revealMissing();
+      setMessage(MESSAGES.timeUp, "error");
+      updateScore(); updateUIState();
+      els.guess.blur();
+    }
+
+    /* ===================== VALIDATION ===================== */
+    function tryValidateCurrent(){
+      const raw = els.guess.value;
+      const normalized = normalizeDomain(raw);
+      if (!normalized) return;
+
+      if (normalized.includes(".")){
+        // Saisie avec extension -> match exact
+        if (canonicalByKey.has(normalized)){
+          if (state.found.has(normalized)) return setMessage(MESSAGES.duplicate, "error");
+          if (!state.running && !state.ended && state.found.size === 0) startTimer(true);
+          acceptDomain(normalized);
+          return;
+        }
+        return setMessage(MESSAGES.noMatch, "error");
+      } else {
+        // Nom sans extension -> chercher par label
+        const label = normalized;
+        const candidates = (labelIndex.get(label) || []).filter(k => !state.found.has(k));
+        if (candidates.length === 0){
+          const any = (labelIndex.get(label) || []);
+          if (any.length > 0) return setMessage(MESSAGES.duplicate, "error");
+          return setMessage(MESSAGES.noMatch, "error");
+        }
+        if (candidates.length > 1){
+          const sample = candidates.map(k => canonicalByKey.get(k));
+          return setMessage(MESSAGES.ambiguous(label, sample), "error");
+        }
+        if (!state.running && !state.ended && state.found.size === 0) startTimer(true);
+        acceptDomain(candidates[0]);
+      }
+    }
+
+    function acceptDomain(key){
+      const cell = keyToCell.get(key);
+      const domainEl = keyToDomainEl.get(key);
+      const canonical = canonicalByKey.get(key);
+      if (!cell || !domainEl) return;
+
+      state.found.add(key);
+      domainEl.textContent = canonical;
+      domainEl.classList.remove("empty");
+      cell.classList.add("found");
+      setMessage(MESSAGES.ok(canonical), "success");
+
+      updateScore();
+      els.guess.value = "";
+      els.guess.focus();
+
+      if (state.found.size === state.total){
+        stopTimer(); state.ended = true;
+        updateUIState();
+        setMessage(MESSAGES.victory, "success");
+      }
+    }
+
+    function revealMissing(){
+      canonicalByKey.forEach((canonical, key) => {
+        if (!state.found.has(key)){
+          const cell = keyToCell.get(key);
+          const domainEl = keyToDomainEl.get(key);
+          if (cell && domainEl){
+            domainEl.textContent = canonical;
+            domainEl.classList.remove("empty");
+            cell.classList.add("missed");
+          }
+        }
+      });
+    }
+
+    function resetGame(){
+      stopTimer();
+      state.found.clear();
+      state.secondsLeft = TIMER_DURATION_S;
+      state.ended = false;
+      state.autoStarted = false;
+      els.guess.value = "";
+      buildGrid();
+      updateUIState();
+      setMessage(MESSAGES.reset);
+      setTimeout(() => els.guess.focus(), 0);
+    }
+
+    /* ===================== ÉVÉNEMENTS ===================== */
+    els.startBtn.addEventListener("click", () => {
+      if (!state.running && !state.ended){ startTimer(false); els.guess.focus(); }
+    });
+    els.resetBtn.addEventListener("click", resetGame);
+
+    // Validation live
+    els.guess.addEventListener("input", () => {
+      const v = normalizeDomain(els.guess.value);
+      if (!v){ setMessage(""); return; }
+      const before = state.found.size;
+      tryValidateCurrent();
+      if (state.found.size === before){
+        // éviter spam de messages, la fonction gère déjà les retours
+      }
+    });
+
+    // Entrée = valider
+    els.guess.addEventListener("keydown", (e) => {
+      if (e.key === "Enter"){ e.preventDefault(); tryValidateCurrent(); }
+    });
+
+    // Focus input en cliquant sur la grille
+    els.grid.addEventListener("click", () => els.guess.focus());
+
+    /* ===================== INIT ===================== */
+    buildGrid();
+    updateUIState();
+    setMessage(MESSAGES.ready);
+    window.addEventListener("load", () => els.guess.focus());
+  </script>
+</body>
+</html>
